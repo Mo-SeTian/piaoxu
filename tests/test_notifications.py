@@ -278,6 +278,34 @@ def test_tax_ids_are_optional_and_company_edits_clear_previous_ids(isolated_stor
     assert item['buyer']=='另一家公司' and item['buyer_tax_id']==''
 
 
+def test_invoice_edit_corrects_and_clears_tax_ids(isolated_storage):
+    _,_,client,_,service,_=isolated_storage
+    content=invoice_xml('12345678901234567890').replace(
+        b'</Invoice>',b'<Gmfnsrsbh>TTTTTTTTTTTTTTTTTT</Gmfnsrsbh><Xsfnsrsbh>SSSSSSSSSSSSSSSSSS</Xsfnsrsbh></Invoice>')
+    ident=service.import_file('tax.xml',content,'本地上传')[0]
+    endpoint=f'/api/invoices/{ident}'
+    item=client.get('/api/invoices').json()[0]
+    assert client.patch(endpoint,json={**item,'buyer_tax_id':' ccccccccc ccccccccc ',
+                                      'seller':'修正后的商户','seller_tax_id':'D'*18}).status_code==200
+    assert client.post(f'{endpoint}/retry').status_code==200
+    updated=client.get('/api/invoices').json()[0]
+    assert updated['buyer_tax_id']=='C'*18 and updated['seller_tax_id']=='D'*18
+    assert updated['seller']=='修正后的商户' and updated['amount_cents']==item['amount_cents']
+
+    rejected=client.patch(endpoint,json={**updated,'buyer_tax_id':'E'*18,'seller_tax_id':'123'})
+    assert rejected.status_code==422 and '商户税号' in rejected.json()['detail']
+    assert client.get('/api/invoices').json()[0]==updated
+
+    legacy_edit={key:value for key,value in updated.items() if key not in ('buyer_tax_id','seller_tax_id')}
+    assert client.patch(endpoint,json={**legacy_edit,'export_name':'新文件名'}).status_code==200
+    saved=client.get('/api/invoices').json()[0]
+    assert saved['buyer_tax_id']=='C'*18 and saved['seller_tax_id']=='D'*18
+    assert client.patch(endpoint,json={**saved,'buyer_tax_id':''}).status_code==200
+    saved=client.get('/api/invoices').json()[0]
+    assert saved['buyer_tax_id']=='' and saved['seller_tax_id']=='D'*18
+    assert saved['recognition_status']=='已识别'
+
+
 def test_ai_does_not_attach_tax_id_from_a_different_company(monkeypatch):
     from app import service, ai
     monkeypatch.setattr(ai,'settings',lambda **kwargs:{'auto_enabled':True})

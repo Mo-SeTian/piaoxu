@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from .db import FILES, connect, init_db
 from .mail import sync_account, refresh_email_html, reprocess_email, MailReprocessError
-from .recognition import recognize
+from .recognition import normalize_tax_id, recognize
 from .formats import validate
 from .email_html import proxy_html_images
 from .download import public_image
@@ -125,6 +125,8 @@ class AccountUpdate(BaseModel):
 class InvoiceUpdate(BaseModel):
     buyer: str = ''
     seller: str = ''
+    buyer_tax_id: Optional[str] = None
+    seller_tax_id: Optional[str] = None
     amount_cents: Optional[int] = Field(default=None, ge=0)
     invoice_date: Optional[date] = None
     invoice_number: str = ''
@@ -482,9 +484,16 @@ def update_invoice(invoice_id: int, value: InvoiceUpdate):
         if duplicate: reason = duplicate_reason(reason)
         if duplicate_state=='unverified': reason = (reason + '；' if reason else '') + UNVERIFIED_REASON
         db.execute('UPDATE invoices SET buyer=?,seller=?,amount_cents=?,invoice_date=?,invoice_number=?,export_name=?,recognition_status=?,failure_reason=?,duplicate_of=?,duplicate_state=? WHERE id=?', (value.buyer.strip(),value.seller.strip(),value.amount_cents,value.invoice_date.isoformat() if value.invoice_date else '',value.invoice_number.strip(),value.export_name.strip(),'识别失败' if reason else '已识别',reason,duplicate['id'] if duplicate else None,duplicate_state,invoice_id))
-        for key, name in (('buyer_tax_id','buyer'),('seller_tax_id','seller')):
-            if row[name] != getattr(value,name).strip():
-                db.execute(f"UPDATE invoices SET {key}='' WHERE id=?",(invoice_id,))
+        for key, party, label in (('buyer_tax_id','buyer','发票抬头税号'),('seller_tax_id','seller','商户税号')):
+            entered = getattr(value,key)
+            company_changed = row[party] != getattr(value,party).strip()
+            if entered is None and not company_changed: continue
+            tax_id = normalize_tax_id(entered)
+            if entered and entered.strip() and not tax_id:
+                raise HTTPException(422, f'{label}须为 15 至 20 位字母或数字')
+            # Older clients may send the previous tax ID along with a changed company name.
+            if company_changed and tax_id == row[key]: tax_id = ''
+            db.execute(f'UPDATE invoices SET {key}=? WHERE id=?',(tax_id,invoice_id))
         refresh_email_status(db, invoice_id)
         if row['invoice_number'] != value.invoice_number.strip():
             affected = db.execute('SELECT * FROM invoices WHERE duplicate_of=?', (invoice_id,)).fetchall()
