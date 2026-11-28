@@ -105,7 +105,10 @@ def import_file(name, content, source, email_id=None):
 
 def duplicate_invoice(db, number, exclude_id=0):
     if not number: return None
-    return db.execute('SELECT id,original_name FROM invoices WHERE invoice_number=? AND id<>? AND (duplicate_of IS NULL OR duplicate_of<>?) ORDER BY id LIMIT 1',(number,exclude_id,exclude_id)).fetchone()
+    return db.execute(
+        "SELECT id,original_name,recognition_status FROM invoices WHERE invoice_number=? AND id<>? AND (duplicate_of IS NULL OR duplicate_of<>?) ORDER BY (recognition_status='已排除'), id LIMIT 1",
+        (number, exclude_id, exclude_id),
+    ).fetchone()
 
 
 def mail_invoice_status(rows):

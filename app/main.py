@@ -277,7 +277,7 @@ async def restore_backup_file(file: UploadFile = File(...)):
         await file.close()
 
 @app.get('/api/invoices')
-def invoices(limit: Optional[int]=Query(None,ge=1,le=500), offset: int=Query(0,ge=0), query: str=Query('',max_length=500), reimbursement: Literal['all','unreimbursed','reimbursed']='all', view: Literal['all','review']='all', sort: Literal['imported_desc','amount_asc','amount_desc']='imported_desc', imported_from: Optional[date]=None, imported_to: Optional[date]=None, tag_id: Optional[list[int]]=Query(None), untagged: bool=False):
+def invoices(limit: Optional[int]=Query(None,ge=1,le=500), offset: int=Query(0,ge=0), query: str=Query('',max_length=500), reimbursement: Literal['all','unreimbursed','reimbursed']='all', view: Literal['all','review']='all', sort: Literal['imported_desc','amount_asc','amount_desc']='imported_desc', imported_from: Optional[date]=None, imported_to: Optional[date]=None, tag_id: Optional[list[int]]=Query(None), untagged: bool=False, ungrouped: bool=False):
     if imported_from and imported_to and imported_from > imported_to:
         raise HTTPException(422,'开始日期不能晚于结束日期')
     if tag_id and (len(tag_id)>500 or any(ident<=0 for ident in tag_id)):
@@ -288,6 +288,7 @@ def invoices(limit: Optional[int]=Query(None,ge=1,le=500), offset: int=Query(0,g
         if view=='review': conditions.append("(i.recognition_status IN ('识别失败','已排除') OR i.duplicate_state='confirmed' OR i.id IN (SELECT duplicate_of FROM invoices WHERE duplicate_of IS NOT NULL AND recognition_status<>'已排除' AND (recognition_status='识别失败' OR duplicate_state='confirmed')))")
         if limit is not None: conditions.append("i.recognition_status='已识别'")
         if reimbursement!='all': conditions.append('i.reimbursed=?');args.append(int(reimbursement=='reimbursed'))
+        if ungrouped: conditions.append('gi.invoice_id IS NULL')
         tag_conditions=[]
         if tag_id:
             tag_conditions.append('EXISTS (SELECT 1 FROM invoice_tags it WHERE it.invoice_id=i.id AND it.tag_id IN ('+','.join('?'*len(tag_id))+'))')
@@ -383,14 +384,16 @@ async def inspect_invoices(files: list[UploadFile] = File(...)):
             number = str(fields.get('invoice_number') or '').strip()
             duplicate, matched_name = '', ''
             if existing:
-                duplicate, matched_name = 'existing_file', existing['original_name']
+                duplicate = 'excluded_file' if existing['recognition_status'] == '已排除' else 'existing_file'
+                matched_name = existing['original_name']
             elif digest in hashes:
                 duplicate, matched_name = 'batch_file', hashes[digest]
             elif number:
                 with connect() as db:
-                    match = db.execute('SELECT original_name FROM invoices WHERE invoice_number=? LIMIT 1',(number,)).fetchone()
+                    match = db.execute("SELECT original_name,recognition_status FROM invoices WHERE invoice_number=? ORDER BY (recognition_status='已排除'), id LIMIT 1",(number,)).fetchone()
                 if match:
-                    duplicate, matched_name = 'existing_invoice', match['original_name']
+                    duplicate = 'excluded_invoice' if match['recognition_status'] == '已排除' else 'existing_invoice'
+                    matched_name = match['original_name']
                 elif number in numbers:
                     duplicate, matched_name = 'batch_invoice', numbers[number]
             hashes.setdefault(digest,name)
@@ -413,8 +416,11 @@ async def upload(files: list[UploadFile] = File(...)):
             content = await file.read(30 * 1024 * 1024 + 1)
             ident, created = await asyncio.to_thread(import_file, file.filename or '发票.pdf', content, '本地上传')
             with connect() as db:
-                invoice = db.execute('SELECT recognition_status,failure_reason FROM invoices WHERE id=?',(ident,)).fetchone()
-            results.append({'name':file.filename,'id':ident,'created':created,'recognition_status':invoice['recognition_status'],'failure_reason':invoice['failure_reason']})
+                invoice = db.execute('''SELECT i.recognition_status,i.failure_reason,d.recognition_status AS duplicate_target_status
+                    FROM invoices i LEFT JOIN invoices d ON d.id=i.duplicate_of WHERE i.id=?''',(ident,)).fetchone()
+            duplicate_excluded = ((not created and invoice['recognition_status'] == '已排除')
+                                  or (bool(created) and invoice['duplicate_target_status'] == '已排除'))
+            results.append({'name':file.filename,'id':ident,'created':created,'recognition_status':invoice['recognition_status'],'failure_reason':invoice['failure_reason'],'duplicate_excluded':duplicate_excluded})
         except ValueError as exc:
             results.append({'name':file.filename,'error':str(exc)})
         except Exception:
@@ -762,35 +768,96 @@ def download_invoice_export(download_id: str, request: Request):
         raise HTTPException(404,'下载链接已过期或不可用，请重新导出')
     return FileResponse(path,media_type='application/zip',filename=path.name.split('-',1)[1],headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
 
+def _group_with_invoices(db, group):
+    item = dict(group)
+    item['invoices'] = [
+        dict(r)
+        for r in db.execute(
+            'SELECT i.* FROM invoices i JOIN group_invoices gi ON i.id=gi.invoice_id WHERE gi.group_id=? ORDER BY i.id',
+            (group['id'],),
+        )
+    ]
+    return item
+
+
+def _validate_group_invoices(db, ids, current_group_id=None):
+    rows = db.execute(
+        'SELECT id,reimbursed,recognition_status,invoice_number,duplicate_state FROM invoices WHERE id IN (' + ','.join('?' * len(ids)) + ')',
+        ids,
+    ).fetchall()
+    if len(rows) != len(ids):
+        raise HTTPException(404, '部分发票不存在')
+    if any(r['reimbursed'] for r in rows):
+        raise HTTPException(409, '已报销发票不能再次分组')
+    if any(r['recognition_status'] != '已识别' for r in rows):
+        raise HTTPException(409, '请先处理识别失败的发票')
+    existing_membership = db.execute(
+        'SELECT group_id FROM group_invoices WHERE invoice_id IN (' + ','.join('?' * len(ids)) + ') LIMIT 1',
+        ids,
+    ).fetchone()
+    if existing_membership:
+        if current_group_id is not None and existing_membership['group_id'] == current_group_id:
+            raise HTTPException(409, '部分发票已在当前报销组中')
+        raise HTTPException(409, '部分发票已在其他报销组中')
+    numbers = [r['invoice_number'] for r in rows if r['invoice_number'] and r['duplicate_state'] != 'dismissed']
+    if len(numbers) != len(set(numbers)):
+        raise HTTPException(409, '选择的发票存在相同发票号码，请核对')
+    for number in numbers:
+        existing = db.execute(
+            "SELECT 1 FROM invoices i JOIN group_invoices gi ON gi.invoice_id=i.id WHERE i.invoice_number=? AND i.duplicate_state<>'dismissed' AND i.id NOT IN (" + ','.join('?' * len(ids)) + ') LIMIT 1',
+            [number, *ids],
+        ).fetchone()
+        if existing:
+            raise HTTPException(409, '存在已分组的相同发票号码，请核对')
+
+
 @app.get('/api/groups')
 def groups():
     with connect() as db:
-        result = []
-        for g in db.execute('SELECT * FROM groups ORDER BY id DESC').fetchall():
-            item = dict(g)
-            item['invoices'] = [dict(r) for r in db.execute('SELECT i.* FROM invoices i JOIN group_invoices gi ON i.id=gi.invoice_id WHERE gi.group_id=? ORDER BY i.id',(g['id'],))]
-            result.append(item)
-        return result
+        return [_group_with_invoices(db, g) for g in db.execute('SELECT * FROM groups ORDER BY id DESC').fetchall()]
+
 
 @app.post('/api/groups')
 def create_group(group: GroupCreate):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
-        if not group.name.strip(): raise HTTPException(422,'请输入报销组名称')
+        if not group.name.strip():
+            raise HTTPException(422, '请输入报销组名称')
         ids = list(dict.fromkeys(group.ids))
-        rows = db.execute('SELECT id,reimbursed,recognition_status,invoice_number,duplicate_state FROM invoices WHERE id IN ('+','.join('?'*len(ids))+')',ids).fetchall()
-        if len(rows) != len(ids): raise HTTPException(404,'部分发票不存在')
-        if any(r['reimbursed'] for r in rows): raise HTTPException(409,'已报销发票不能再次分组')
-        if any(r['recognition_status'] != '已识别' for r in rows): raise HTTPException(409,'请先处理识别失败的发票')
-        numbers = [r['invoice_number'] for r in rows if r['invoice_number'] and r['duplicate_state']!='dismissed']
-        if len(numbers) != len(set(numbers)): raise HTTPException(409,'选择的发票存在相同发票号码，请核对')
-        for number in numbers:
-            existing = db.execute("SELECT 1 FROM invoices i JOIN group_invoices gi ON gi.invoice_id=i.id WHERE i.invoice_number=? AND i.duplicate_state<>'dismissed' AND i.id NOT IN ("+','.join('?'*len(ids))+') LIMIT 1',[number,*ids]).fetchone()
-            if existing: raise HTTPException(409,'存在已分组的相同发票号码，请核对')
-        if db.execute('SELECT 1 FROM group_invoices WHERE invoice_id IN ('+','.join('?'*len(ids))+')',ids).fetchone(): raise HTTPException(409,'部分发票已在其他报销组中')
-        group_id = db.execute('INSERT INTO groups(name,created_at) VALUES(?,?)',(group.name.strip(),now())).lastrowid
-        db.executemany('INSERT INTO group_invoices(group_id,invoice_id) VALUES(?,?)',[(group_id,i) for i in ids])
-    return {'id':group_id}
+        _validate_group_invoices(db, ids)
+        group_id = db.execute('INSERT INTO groups(name,created_at) VALUES(?,?)', (group.name.strip(), now())).lastrowid
+        db.executemany('INSERT INTO group_invoices(group_id,invoice_id) VALUES(?,?)', [(group_id, i) for i in ids])
+    return {'id': group_id}
+
+
+@app.post('/api/groups/{group_id}/invoices')
+def add_group_invoices(group_id: int, data: Ids):
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        group = db.execute('SELECT * FROM groups WHERE id=?', (group_id,)).fetchone()
+        if not group:
+            raise HTTPException(404, '报销组不存在')
+        if group['reimbursed']:
+            raise HTTPException(409, '已报销的报销组不能修改组内发票，请先撤销报销标记')
+        ids = list(dict.fromkeys(data.ids))
+        _validate_group_invoices(db, ids, current_group_id=group_id)
+        db.executemany('INSERT INTO group_invoices(group_id,invoice_id) VALUES(?,?)', [(group_id, i) for i in ids])
+        return _group_with_invoices(db, group)
+
+
+@app.delete('/api/groups/{group_id}/invoices/{invoice_id}')
+def remove_group_invoice(group_id: int, invoice_id: int):
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        group = db.execute('SELECT * FROM groups WHERE id=?', (group_id,)).fetchone()
+        if not group:
+            raise HTTPException(404, '报销组不存在')
+        if group['reimbursed']:
+            raise HTTPException(409, '已报销的报销组不能修改组内发票，请先撤销报销标记')
+        removed = db.execute('DELETE FROM group_invoices WHERE group_id=? AND invoice_id=?', (group_id, invoice_id))
+        if not removed.rowcount:
+            raise HTTPException(404, '该发票不在此报销组中')
+        return _group_with_invoices(db, group)
 
 @app.patch('/api/groups/{group_id}')
 def set_group(group_id: int, data: GroupStatus):

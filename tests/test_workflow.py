@@ -1041,3 +1041,44 @@ def test_upgraded_http_invoice_download_uses_tls_and_still_rejects_private_hosts
     monkeypatch.setattr(socket,'create_connection',lambda *args,**kwargs:connected.append(True))
     with pytest.raises(ValueError,match='非公网'): dl.download(url)
     assert not connected
+
+
+def test_group_allows_adding_and_removing_invoices_until_reimbursed(monkeypatch):
+    def fake_recognize(path):
+        content=path.read_bytes()
+        if b'group-a' in content:
+            return {'buyer':'购买方','seller':'商户A','amount_cents':1000,'invoice_date':'2026-11-01','invoice_number':'GRP-001'},''
+        if b'group-b' in content:
+            return {'buyer':'购买方','seller':'商户B','amount_cents':2000,'invoice_date':'2026-11-02','invoice_number':'GRP-002'},''
+        if b'group-dup' in content:
+            return {'buyer':'购买方','seller':'商户A','amount_cents':1000,'invoice_date':'2026-11-01','invoice_number':'GRP-001'},''
+        return {},'缺少金额'
+    monkeypatch.setattr(service,'recognize',fake_recognize)
+    a_id=client.post('/api/invoices/upload',files=[('files',('a.pdf',b'%PDF-group-a','application/pdf'))]).json()[0]['id']
+    b_id=client.post('/api/invoices/upload',files=[('files',('b.pdf',b'%PDF-group-b','application/pdf'))]).json()[0]['id']
+    dup_id=client.post('/api/invoices/upload',files=[('files',('dup.pdf',b'%PDF-group-dup','application/pdf'))]).json()[0]['id']
+    fail_id=client.post('/api/invoices/upload',files=[('files',('fail.pdf',b'%PDF-group-fail','application/pdf'))]).json()[0]['id']
+
+    group_id=client.post('/api/groups',json={'name':'弹性差旅组','ids':[a_id]}).json()['id']
+    ungrouped=client.get('/api/invoices',params={'limit':50,'reimbursement':'unreimbursed','ungrouped':True}).json()['items']
+    ungrouped_ids={item['id'] for item in ungrouped}
+    assert b_id in ungrouped_ids and a_id not in ungrouped_ids
+
+    assert client.post(f'/api/groups/{group_id}/invoices',json={'ids':[a_id]}).status_code==409
+    assert client.post(f'/api/groups/{group_id}/invoices',json={'ids':[fail_id]}).status_code==409
+    assert client.post(f'/api/groups/{group_id}/invoices',json={'ids':[dup_id]}).status_code==409
+
+    added=client.post(f'/api/groups/{group_id}/invoices',json={'ids':[b_id]})
+    assert added.status_code==200 and [i['id'] for i in added.json()['invoices']]==[a_id,b_id]
+
+    assert client.patch(f'/api/groups/{group_id}',json={'reimbursed':True}).status_code==200
+    assert client.post(f'/api/groups/{group_id}/invoices',json={'ids':[b_id]}).status_code==409
+    assert client.delete(f'/api/groups/{group_id}/invoices/{b_id}').status_code==409
+
+    assert client.patch(f'/api/groups/{group_id}',json={'reimbursed':False}).status_code==200
+    removed=client.delete(f'/api/groups/{group_id}/invoices/{b_id}')
+    assert removed.status_code==200 and [i['id'] for i in removed.json()['invoices']]==[a_id]
+    assert client.delete(f'/api/groups/{group_id}/invoices/{b_id}').status_code==404
+    assert b_id in {item['id'] for item in client.get('/api/invoices',params={'limit':50,'reimbursement':'unreimbursed','ungrouped':True}).json()['items']}
+    empty_group=client.delete(f'/api/groups/{group_id}/invoices/{a_id}')
+    assert empty_group.status_code==200 and empty_group.json()['invoices']==[]

@@ -388,3 +388,51 @@ test('tag deletion blocks repeat requests and restores the confirmation after fa
   const retried=context.submitTagDelete();release.resolve({});await retried;
   assert.deepEqual([...context.state.tagIds],[5]);assert.equal(context.state.invoicePage,0);assert.equal(closed,1);
 });
+
+test('upload preview and results highlight duplicates inside excluded invoices',()=>{
+  const cancelBtn={textContent:''},submitBtn={disabled:false,textContent:''};
+  let renderedTitle='',renderedBody='';
+  const context=vm.createContext({Set,Map,esc:String,cash:n=>'¥'+n/100,
+    openDialog:(title,body)=>{renderedTitle=title;renderedBody=body},
+    updateUploadSelection:()=>{},
+    form:{dataset:{},querySelector:s=>s==='.dialog-actions button'?cancelBtn:submitBtn}});
+  vm.runInContext(section('function uploadSummary(', '\nfunction showDeleteDialog('),context);
+  vm.runInContext(section('function showUploadPreview(', '\nconst pdfPages='),context);
+  context.showUploadPreview([
+    {name:'copy.xml',duplicate:'excluded_file',matched_name:'old.xml',fields:{}},
+    {name:'num.xml',duplicate:'excluded_invoice',matched_name:'old.xml',fields:{invoice_number:'123'}}
+  ]);
+  assert.equal(renderedTitle,'选择要导入的发票');
+  assert.match(renderedBody,/已存在，位于已排除发票中：old\.xml/);
+  assert.match(renderedBody,/发票号码与已排除发票相同，位于已排除发票中：old\.xml/);
+  context.showUploadResults([
+    {name:'copy.xml',created:false,recognition_status:'已排除',duplicate_excluded:true},
+    {name:'num.xml',created:true,recognition_status:'识别失败',failure_reason:'发票号码与已有发票相同，请核对是否重复',duplicate_excluded:true}
+  ]);
+  assert.match(renderedBody,/位于已排除发票中/);
+  assert.match(renderedBody,/涉及已排除发票 2 个/);
+  assert.match(renderedBody,/重复发票位于已排除发票中/);
+  assert.match(renderedBody,/data-go="failed"/);
+});
+
+test('group detail supports removing invoices in place and locks when reimbursed',async()=>{
+  const cancelBtn={textContent:''},submitBtn={disabled:false},calls=[];
+  const group={id:3,name:'11 月差旅',reimbursed:0,invoices:[{id:11,seller:'餐饮店',original_name:'a.pdf',invoice_date:'2026-11-01',amount_cents:1250}]};
+  const context=vm.createContext({Number,Set,esc:String,cash:n=>'¥'+(n/100).toFixed(2),date:s=>s,uiIcon:()=>'',
+    state:{groups:[group]},render:()=>calls.push('render'),toast:msg=>calls.push(['toast',msg]),
+    form:{dataset:{},querySelector:s=>s==='.dialog-actions button'?cancelBtn:s==='.inline-error'?{textContent:''}:submitBtn,querySelectorAll:()=>[cancelBtn]},
+    openDialog:(title,body)=>{calls.push(['dialog',title,body])},
+    api:async(url,options)=>{calls.push(['api',url,options.method]);return {json:async()=>({...group,invoices:[]})}}});
+  vm.runInContext(section('let groupAddDraft=null', '\nfunction emailLabels('),context);
+  context.openGroupDetail(3);
+  const firstBody=calls.find(c=>c[0]==='dialog')[2];
+  assert.match(firstBody,/data-group-add="3"/);assert.match(firstBody,/data-group-remove="11"/);
+  await context.removeInvoiceFromGroup({dataset:{groupId:'3',groupRemove:'11'},textContent:'移出'});
+  assert.equal(context.state.groups[0].invoices.length,0);
+  const updatedDialog=calls.filter(c=>c[0]==='dialog').pop()[2];
+  assert.match(updatedDialog,/组内暂无发票/);
+  context.state.groups[0].reimbursed=1;
+  context.openGroupDetail(3);
+  const lockedDialog=calls.filter(c=>c[0]==='dialog').pop()[2];
+  assert.doesNotMatch(lockedDialog,/data-group-add="3"/);assert.match(lockedDialog,/已报销的报销组不能增删发票/);
+});

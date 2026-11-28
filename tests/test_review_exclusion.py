@@ -88,3 +88,30 @@ def test_excluded_failed_mail_is_retained_and_skips_sync_until_restored(isolated
     assert client.get('/api/emails?attention=true&limit=50').json()['total']==1
     assert client.get('/api/summary').json()['pending_emails']==1
     assert mail.sync_folder(mailbox,account,b'INBOX','INBOX')==1 and processed==['1']
+
+
+def test_uploading_duplicate_of_excluded_invoice_flags_excluded_location(isolated_storage):
+    _,_,client,_,_,_ = isolated_storage
+    raw=invoice_xml('78123456789012345699').replace(b'<Jshj>200.35</Jshj>', b'')
+    altered=raw.replace(b'2026-10-15', b'2026-10-16')
+    uploaded=client.post('/api/invoices/upload',files=[('files',('excluded-dup.xml',raw,'application/xml'))]).json()[0]
+    ident=uploaded['id']
+    sha=next(item['sha256'] for item in client.get('/api/invoices',params={'view':'review'}).json() if item['id']==ident)
+    assert client.patch(f'/api/invoices/{ident}/review',json={'excluded':True,'sha256':sha}).json()=={'recognition_status':'已排除'}
+
+    inspected=client.post('/api/invoices/inspect',files=[
+        ('files',('same-copy.xml',raw,'application/xml')),
+        ('files',('same-number.xml',altered,'application/xml')),
+    ]).json()
+    assert inspected[0]['duplicate']=='excluded_file' and inspected[0]['matched_name']=='excluded-dup.xml'
+    assert inspected[1]['duplicate']=='excluded_invoice' and inspected[1]['matched_name']=='excluded-dup.xml'
+
+    reupload_same=client.post('/api/invoices/upload',files=[('files',('same-copy.xml',raw,'application/xml'))]).json()[0]
+    assert not reupload_same['created'] and reupload_same['recognition_status']=='已排除' and reupload_same['duplicate_excluded'] is True
+
+    reupload_number=client.post('/api/invoices/upload',files=[('files',('same-number.xml',altered,'application/xml'))]).json()[0]
+    assert reupload_number['created'] and reupload_number['recognition_status']=='识别失败' and reupload_number['duplicate_excluded'] is True
+
+    assert client.patch(f'/api/invoices/{ident}/review',json={'excluded':False,'sha256':sha}).json()=={'recognition_status':'识别失败'}
+    restored_inspect=client.post('/api/invoices/inspect',files=[('files',('same-copy.xml',raw,'application/xml'))]).json()[0]
+    assert restored_inspect['duplicate']=='existing_file'
