@@ -1082,3 +1082,61 @@ def test_group_allows_adding_and_removing_invoices_until_reimbursed(monkeypatch)
     assert b_id in {item['id'] for item in client.get('/api/invoices',params={'limit':50,'reimbursement':'unreimbursed','ungrouped':True}).json()['items']}
     empty_group=client.delete(f'/api/groups/{group_id}/invoices/{a_id}')
     assert empty_group.status_code==200 and empty_group.json()['invoices']==[]
+
+
+def test_group_export_supports_batch_and_selective_subset(monkeypatch):
+    def fake_recognize(path):
+        content=path.read_bytes()
+        if b'export-a' in content:
+            return {
+                'buyer':'示例抬头','seller':'商户A','amount_cents':1234,
+                'invoice_date':'2026-11-12','invoice_number':'26320000000000000101',
+            },''
+        if b'export-b' in content:
+            return {
+                'buyer':'示例抬头','seller':'商户B','amount_cents':5678,
+                'invoice_date':'2026-11-12','invoice_number':'26320000000000000102',
+            },''
+        return {
+            'buyer':'示例抬头','seller':'商户C','amount_cents':9900,
+            'invoice_date':'2026-11-12','invoice_number':'26320000000000000103',
+        },''
+    monkeypatch.setattr(service,'recognize',fake_recognize)
+    ofd_stream=io.BytesIO()
+    with zipfile.ZipFile(ofd_stream,'w') as archive:
+        archive.writestr('OFD.xml','<ofd:OFD xmlns:ofd="http://www.ofdspec.org/2016"><ofd:DocBody/></ofd:OFD>')
+        archive.writestr('Doc_0/CustomTags.xml','<tag>export-b</tag>')
+    a_id=client.post('/api/invoices/upload',files=[('files',('a.pdf',b'%PDF-export-a','application/pdf'))]).json()[0]['id']
+    b_id=client.post('/api/invoices/upload',files=[('files',('b.ofd',ofd_stream.getvalue(),'application/ofd'))]).json()[0]['id']
+    other_id=client.post('/api/invoices/upload',files=[('files',('c.pdf',b'%PDF-export-c','application/pdf'))]).json()[0]['id']
+    group_id=client.post('/api/groups',json={'name':'11 月/差旅:报销','ids':[a_id,b_id]}).json()['id']
+
+    batch_prepare=client.post(f'/api/groups/{group_id}/export/prepare',json={'pdf_only':False})
+    assert batch_prepare.status_code==200
+    batch_meta=batch_prepare.json()
+    assert batch_meta['filename'].startswith('11 月_差旅_报销_2张_') and batch_meta['filename'].endswith('.zip')
+    batch_zip=client.get(f"/api/invoices/export/download/{batch_meta['download_id']}")
+    assert batch_zip.status_code==200
+    with zipfile.ZipFile(io.BytesIO(batch_zip.content)) as zf:
+        names=zf.namelist()
+        assert len(names)==2
+        assert any(n.endswith('.pdf') for n in names) and any(n.endswith('.ofd') for n in names)
+
+    assert client.patch(f'/api/groups/{group_id}',json={'reimbursed':True}).status_code==200
+    selective_prepare=client.post(f'/api/groups/{group_id}/export/prepare',json={'ids':[a_id],'pdf_only':True})
+    assert selective_prepare.status_code==200
+    selective_meta=selective_prepare.json()
+    assert selective_meta['filename'].startswith('11 月_差旅_报销_1张_')
+    selective_zip=client.get(f"/api/invoices/export/download/{selective_meta['download_id']}")
+    assert selective_zip.status_code==200
+    with zipfile.ZipFile(io.BytesIO(selective_zip.content)) as zf:
+        names=zf.namelist()
+        assert len(names)==1 and names[0].endswith('.pdf')
+
+    assert client.post(f'/api/groups/{group_id}/export/prepare',json={'ids':[a_id,b_id],'pdf_only':True}).status_code==422
+    assert client.post(f'/api/groups/{group_id}/export/prepare',json={'ids':[other_id],'pdf_only':False}).status_code==404
+    assert client.post('/api/groups/99999/export/prepare',json={'pdf_only':False}).status_code==404
+
+    empty_group_id=client.post('/api/groups',json={'name':'空组候选','ids':[other_id]}).json()['id']
+    assert client.delete(f'/api/groups/{empty_group_id}/invoices/{other_id}').status_code==200
+    assert client.post(f'/api/groups/{empty_group_id}/export/prepare',json={'pdf_only':False}).status_code==409

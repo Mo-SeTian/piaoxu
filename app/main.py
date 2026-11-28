@@ -27,7 +27,7 @@ from .recognition import normalize_tax_id, recognize
 from .formats import validate
 from .email_html import proxy_html_images
 from .download import public_image
-from .service import DUPLICATE_REASON, UNVERIFIED_REASON, assist, cipher, duplicate_invoice, duplicate_reason, export_filename, fill_tax_ids, import_file, mail_invoice_status, now
+from .service import DUPLICATE_REASON, UNVERIFIED_REASON, assist, cipher, duplicate_invoice, duplicate_reason, export_filename, fill_tax_ids, import_file, mail_invoice_status, now, safe_name
 from .ai import save_settings as save_ai_settings, settings as get_ai_settings
 from . import ai
 from .backup import create_backup, inspect_backup, recover_interrupted_restore, restore_backup
@@ -158,6 +158,10 @@ class MergeInvoice(BaseModel):
     target_sha256: str = Field(pattern=r'^[0-9a-f]{64}$')
 
 class ExportIds(Ids):
+    pdf_only: bool = False
+
+class GroupExportIds(BaseModel):
+    ids: Optional[list[int]] = Field(default=None, min_length=1, max_length=500)
     pdf_only: bool = False
 
 class GroupCreate(Ids):
@@ -751,15 +755,43 @@ def export(ids: ExportIds):
         finally: output.close()
     return StreamingResponse(stream(), media_type='application/zip',headers={'Content-Disposition':"attachment; filename*=utf-8''"+quote(invoice_zip_name(ids))})
 
-@app.post('/api/invoices/export/prepare')
-def prepare_invoice_export(ids: ExportIds, request: Request):
-    filename = invoice_zip_name(ids)
+def _prepare_export_zip(ids: ExportIds, filename: str, request: Request):
     try:
         with invoice_archive(ids) as output:
             download_id = export_downloads.prepare(output, request.cookies.get('piaoxu_session', ''), filename)
     except OSError:
         raise HTTPException(500,'打包失败，请检查临时存储空间') from None
     return {'download_id':download_id,'filename':filename}
+
+@app.post('/api/invoices/export/prepare')
+def prepare_invoice_export(ids: ExportIds, request: Request):
+    return _prepare_export_zip(ids, invoice_zip_name(ids), request)
+
+@app.post('/api/groups/{group_id}/export/prepare')
+def prepare_group_export(group_id: int, data: GroupExportIds, request: Request):
+    with connect() as db:
+        group = db.execute('SELECT id, name FROM groups WHERE id=?', (group_id,)).fetchone()
+        if not group:
+            raise HTTPException(404, '报销组不存在')
+        member_ids = [
+            row['invoice_id']
+            for row in db.execute(
+                'SELECT invoice_id FROM group_invoices WHERE group_id=? ORDER BY invoice_id',
+                (group_id,),
+            ).fetchall()
+        ]
+    if data.ids is None:
+        if not member_ids:
+            raise HTTPException(409, '该报销组暂无发票可导出')
+        selected_ids = member_ids
+    else:
+        selected_ids = list(dict.fromkeys(data.ids))
+        member_set = set(member_ids)
+        if any(invoice_id not in member_set for invoice_id in selected_ids):
+            raise HTTPException(404, '部分发票不在当前报销组内')
+    prefix = safe_name(group['name'])[:60]
+    filename = f'{prefix}_{len(selected_ids)}张_{datetime.now():%Y%m%d_%H%M%S}.zip'
+    return _prepare_export_zip(ExportIds(ids=selected_ids, pdf_only=data.pdf_only), filename, request)
 
 @app.api_route('/api/invoices/export/download/{download_id}', methods=['GET','HEAD'])
 def download_invoice_export(download_id: str, request: Request):

@@ -147,6 +147,21 @@ test('invoice export uses a native HTTP download and keeps a retry link',async()
   assert.equal(h.link.clicks,1);assert.equal(h.done.textContent,'完成');
   assert.equal(h.context.exporting,false);assert.equal(h.controls[0].disabled,false);assert.equal(h.controls[1].disabled,true);
 });
+test('group export prepares full-group and selective-invoice downloads',async()=>{
+  const h=exportHarness();
+  h.context.state.groups=[{id:7,name:'11 月差旅',invoices:[{id:11},{id:12},{id:13}]}];
+  await h.context.exportGroupInvoices(7,false,null);
+  assert.equal(h.calls[0].url,'/api/groups/7/export/prepare');
+  assert.deepEqual(h.calls[0].payload,{pdf_only:false});
+  assert.match(h.context.html,/已打包报销组「11 月差旅」的 3 张发票/);
+  await h.context.exportGroupInvoices(7,true,[11,13]);
+  assert.equal(h.calls[1].url,'/api/groups/7/export/prepare');
+  assert.deepEqual(h.calls[1].payload,{ids:[11,13],pdf_only:true});
+  assert.match(h.context.html,/已打包报销组「11 月差旅」的 2 张发票/);
+  await h.context.exportGroupInvoices(7,false,[]);
+  assert.equal(h.calls.length,2);
+  assert.equal(h.messages.at(-1),'请先选择要导出的发票');
+});
 test('export blocks repeat requests and recovers after a failed preparation',async()=>{
   const h=exportHarness();let reject,calls=0;
   h.context.api=()=>{calls++;return new Promise((resolve,fail)=>reject=fail)};
@@ -431,23 +446,63 @@ test('upload preview and results highlight duplicates inside excluded invoices',
 });
 
 test('group detail supports removing invoices in place and locks when reimbursed',async()=>{
-  const cancelBtn={textContent:''},submitBtn={disabled:false},calls=[];
-  const group={id:3,name:'11 月差旅',reimbursed:0,invoices:[{id:11,seller:'餐饮店',original_name:'a.pdf',invoice_date:'2026-11-01',amount_cents:1250}]};
+  const cancelBtn={textContent:''},submitBtn={disabled:false},calls=[],statusEl={textContent:''},badgeEl={textContent:''};
+  const selectAll={checked:false,indeterminate:false};
+  const choices=[{checked:true,dataset:{groupDetailChoice:'11'}},{checked:true,dataset:{groupDetailChoice:'12'}}];
+  const exportButtons=[{disabled:false},{disabled:false}];
+  const menu={open:false,dataset:{}},toggle={attributes:{},setAttribute(k,v){this.attributes[k]=v}};
+  const group={id:3,name:'11 月差旅',reimbursed:0,invoices:[
+    {id:11,seller:'餐饮店',original_name:'a.pdf',invoice_date:'2026-11-01',amount_cents:1250},
+    {id:12,seller:'打车行',original_name:'b.pdf',invoice_date:'2026-11-02',amount_cents:2300}
+  ]};
   const context=vm.createContext({Number,Set,esc:String,cash:n=>'¥'+(n/100).toFixed(2),date:s=>s,uiIcon:()=>'',
     state:{groups:[group]},render:()=>calls.push('render'),toast:msg=>calls.push(['toast',msg]),
-    form:{dataset:{},querySelector:s=>s==='.dialog-actions button'?cancelBtn:s==='.inline-error'?{textContent:''}:submitBtn,querySelectorAll:()=>[cancelBtn]},
+    form:{dataset:{},
+      querySelector:s=>({
+        '.dialog-actions button':cancelBtn,
+        '.inline-error':{textContent:''},
+        '#group-detail-select-all':selectAll,
+        '.group-detail-selected-status':statusEl,
+        '[data-group-detail-count]':badgeEl,
+        '.group-detail-export-menu':menu,
+        '#group-detail-export-toggle':toggle
+      }[s]||submitBtn),
+      querySelectorAll:s=>s==='[data-group-detail-choice]'?choices:s==='[data-group-export-scope="selected"]'?exportButtons:[cancelBtn]},
     openDialog:(title,body)=>{calls.push(['dialog',title,body])},
-    api:async(url,options)=>{calls.push(['api',url,options.method]);return {json:async()=>({...group,invoices:[]})}}});
+    api:async(url,options)=>{calls.push(['api',url,options.method]);return {json:async()=>({...group,invoices:group.invoices.filter(i=>i.id===12)})}}});
   vm.runInContext(section('let groupAddDraft=null', '\nfunction emailLabels('),context);
   context.openGroupDetail(3);
   const firstBody=calls.find(c=>c[0]==='dialog')[2];
   assert.match(firstBody,/data-group-add="3"/);assert.match(firstBody,/data-group-remove="11"/);
+  assert.match(firstBody,/data-group-detail-choice="11"/);assert.match(firstBody,/data-group-export-scope="selected"/);
+  assert.equal(selectAll.checked,true);assert.equal(badgeEl.textContent,'2');assert.equal(statusEl.textContent,'已选 2 张 · ¥35.50');
+  context.setGroupDetailSelected(11,false);
+  assert.equal(selectAll.checked,false);assert.equal(selectAll.indeterminate,true);
+  assert.equal(badgeEl.textContent,'1');assert.equal(statusEl.textContent,'已选 1 张 · ¥23.00');
+  context.setGroupDetailSelected(12,false);
+  assert.equal(menu.dataset.empty,'true');assert.equal(toggle.attributes['aria-disabled'],'true');
+  assert.equal(exportButtons[0].disabled,true);assert.equal(exportButtons[1].disabled,true);
   await context.removeInvoiceFromGroup({dataset:{groupId:'3',groupRemove:'11'},textContent:'移出'});
-  assert.equal(context.state.groups[0].invoices.length,0);
-  const updatedDialog=calls.filter(c=>c[0]==='dialog').pop()[2];
-  assert.match(updatedDialog,/组内暂无发票/);
+  assert.equal(context.state.groups[0].invoices.length,1);
   context.state.groups[0].reimbursed=1;
   context.openGroupDetail(3);
   const lockedDialog=calls.filter(c=>c[0]==='dialog').pop()[2];
-  assert.doesNotMatch(lockedDialog,/data-group-add="3"/);assert.match(lockedDialog,/已报销的报销组不能增删发票/);
+  assert.doesNotMatch(lockedDialog,/data-group-add="3"/);assert.match(lockedDialog,/data-group-export-scope="selected"/);assert.match(lockedDialog,/已报销的报销组不能增删发票/);
+  context.state.groups[0].invoices=[];
+  context.api=async(url,options)=>{calls.push(['api',url,options.method]);return {json:async()=>({...group,invoices:[]})}};
+  context.openGroupDetail(3);
+  const emptyDialog=calls.filter(c=>c[0]==='dialog').pop()[2];
+  assert.match(emptyDialog,/组内暂无发票/);assert.doesNotMatch(emptyDialog,/data-group-export-scope="selected"/);
+});
+test('group page renders batch export menu and empty group disabled state',()=>{
+  const context=vm.createContext({esc:String,cash:n=>'¥'+(n/100).toFixed(2),date:s=>s,uiIcon:()=>'',header:()=>'',empty:()=>'',
+    state:{groups:[
+      {id:1,name:'有票组',created_at:'2026-11-01',reimbursed:0,invoices:[{id:5,amount_cents:100}]},
+      {id:2,name:'空组',created_at:'2026-11-02',reimbursed:1,invoices:[]}
+    ]}});
+  vm.runInContext(section('function groupPage(', '\nlet groupAddDraft=null'),context);
+  const html=context.groupPage();
+  assert.match(html,/data-group-export="1" data-pdf-only="0"/);
+  assert.match(html,/data-group-export="1" data-pdf-only="1"/);
+  assert.match(html,/disabled>导出发票<\/button>/);
 });
