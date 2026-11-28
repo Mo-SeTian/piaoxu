@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from cryptography.fernet import Fernet
 from .db import CONFIG, FILES, connect
-from .recognition import recognize
+from .recognition import OCR_REVIEW_REASON, recognize
 from .formats import validate
 
 
@@ -132,15 +132,28 @@ def matching_mail_original(invoice, fields, reason, ext):
         return False
     if Path(invoice['stored_name']).suffix.lower() not in ('.pdf', '.ofd', '.xml'):
         return False
-    if reason and not (reason.startswith('未识别：') and '；' not in reason):
+    parties_and_date = ('buyer', 'seller', 'invoice_date')
+    corroborated_ocr = (ext == '.ofd' and reason == OCR_REVIEW_REASON
+                        and all(fields.get(key) for key in parties_and_date))
+    if reason and not (corroborated_ocr or reason.startswith('未识别：') and '；' not in reason):
         return False
     required = ('invoice_number', 'amount_cents')
     if any(fields.get(key) in (None, '') or invoice[key] != fields[key] for key in required):
         return False
     return (all(fields.get(key) in (None, '') or invoice[key] == fields[key]
-                for key in ('buyer', 'seller', 'invoice_date'))
+                for key in parties_and_date)
             and all(not fields.get(key) or not invoice[key] or invoice[key] == fields[key]
                     for key in ('buyer_tax_id','seller_tax_id')))
+
+
+def find_matching_mail_original(db, email_id, fields, reason, ext):
+    if email_id is None or not fields.get('invoice_number') or fields.get('amount_cents') is None:
+        return None
+    rows = db.execute('''SELECT i.* FROM invoices i JOIN invoice_emails e ON e.invoice_id=i.id
+        WHERE e.email_id=? AND i.invoice_number=? AND i.recognition_status='已识别' AND i.duplicate_state='' ''',
+                      (email_id, fields['invoice_number'])).fetchall()
+    matches = [row for row in rows if matching_mail_original(row, fields, reason, ext)]
+    return matches[0] if len(matches) == 1 else None
 
 
 def fill_tax_ids(db, invoice_id, fields):
@@ -169,20 +182,17 @@ def _import_file_locked(name, content, source, email_id, ext, digest):
         tmp.write_bytes(content)
         os.replace(tmp, target)
         preview = take_preview(digest) if source == '本地上传' else None
-        fields, reason = preview if preview is not None else recognize(target)
-        fields, reason, suggestion = assist(target, fields, reason)
+        native_fields, native_reason = preview if preview is not None else recognize(target)
+        fields, reason, suggestion = assist(target, native_fields, native_reason)
         with connect() as db:
             db.execute('BEGIN IMMEDIATE')
             number = fields.get('invoice_number') or ''
-            if email_id is not None and number:
-                matches = db.execute('''SELECT i.* FROM invoices i JOIN invoice_emails e ON e.invoice_id=i.id
-                    WHERE e.email_id=? AND i.invoice_number=? AND i.recognition_status='已识别' AND i.duplicate_state='' ''', (email_id,number)).fetchall()
-                matches = [row for row in matches if matching_mail_original(row, fields, reason, ext)]
-                if len(matches) == 1:
-                    db.execute('INSERT INTO invoice_originals(invoice_id,sha256,original_name,stored_name) VALUES(?,?,?,?)',
-                               (matches[0]['id'],digest,Path(name).name[:255],stored))
-                    fill_tax_ids(db, matches[0]['id'], fields)
-                    return matches[0]['id'], False
+            match = find_matching_mail_original(db, email_id, native_fields, native_reason, ext)
+            if match:
+                db.execute('INSERT INTO invoice_originals(invoice_id,sha256,original_name,stored_name) VALUES(?,?,?,?)',
+                           (match['id'],digest,Path(name).name[:255],stored))
+                fill_tax_ids(db, match['id'], native_fields)
+                return match['id'], False
             duplicate = duplicate_invoice(db,number)
             if duplicate: reason = duplicate_reason(reason)
             unverified = not number

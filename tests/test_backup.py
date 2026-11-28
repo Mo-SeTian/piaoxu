@@ -1062,14 +1062,19 @@ def test_partial_original_conflicts_or_uncertainty_do_not_merge():
     assert not matching_mail_original(invoice,{**fields,'invoice_number':''},'未识别：抬头','.ofd')
     assert not matching_mail_original(invoice,{**fields,'seller':'C'},'未识别：抬头','.ofd')
     assert not matching_mail_original(invoice,fields,'扫描件 OCR 结果请人工核对','.ofd')
+    full = {**fields,'buyer':'A'}
+    assert matching_mail_original(invoice,full,'扫描件 OCR 结果请人工核对','.ofd')
+    assert not matching_mail_original(invoice,full,'部分页面未完成 OCR；扫描件 OCR 结果请人工核对','.ofd')
+    assert not matching_mail_original(invoice,{**full,'invoice_date':'2026-10-16'},'扫描件 OCR 结果请人工核对','.ofd')
 
 
-def referenced_ofd(fields, missing_reference=False):
+def referenced_ofd(fields, missing_reference=False, absolute_page=False):
     """Synthetic OFD with semantic tags pointing to page text objects."""
     from xml.etree import ElementTree as ET
     document = ET.Element('Document')
     pages = ET.SubElement(document,'Pages')
-    ET.SubElement(pages,'Page',ID='61',BaseLoc='Pages/Page_0/Content.xml')
+    location = '/Doc_0/Pages/Page_0/Content.xml' if absolute_page else 'Pages/Page_0/Content.xml'
+    ET.SubElement(pages,'Page',ID='61',BaseLoc=location)
     page = ET.Element('Page')
     tags = ET.Element('root')
     entries = [('InvoiceNo',fields['invoice_number']),('IssueDate',fields['invoice_date']),
@@ -1102,10 +1107,75 @@ def test_ofd_semantic_references_and_currency_totals(tmp_path):
     result,reason = recognize_ofd(path)
     assert not reason
     assert all(result[key]==value for key,value in fields.items())
+    path.write_bytes(referenced_ofd(fields,absolute_page=True))
+    result,reason = recognize_ofd(path)
+    assert not reason and all(result[key]==value for key,value in fields.items())
     path.write_bytes(referenced_ofd(fields,missing_reference=True))
     assert recognize_ofd(path)[1]
     path.write_bytes(referenced_ofd({**fields,'amount_cents':10700}))
     assert '价税合计与金额、税额不一致' in recognize_ofd(path)[1]
+
+
+@pytest.mark.parametrize('scenario', ['new', 'historical', 'conflict'])
+def test_mail_ofd_split_text_merges_only_with_matching_invoice_xml(isolated_storage,monkeypatch,scenario):
+    from email.message import EmailMessage
+    from xml.etree import ElementTree as ET
+    from app import mail
+    config,data,client,db,service,backup = isolated_storage
+    number = '99000000000000000021'
+    page = ET.Element('Page')
+    for value in ('电子发票','发票号码：',number,'开票日期：','2026年10月15日',
+                  '购买方名称：示例购买方','销售方名称：示例销售方','价税合计（小写）￥200.35'):
+        ET.SubElement(ET.SubElement(page,'TextObject'),'TextCode').text = value
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer,'w') as archive:
+        archive.writestr('OFD.xml','<OFD/>')
+        archive.writestr('Doc_0/Pages/Page_0/Content.xml',ET.tostring(page))
+        if scenario == 'conflict':
+            archive.writestr('Doc_0/Invoice.xml',f'<Invoice><Fphm>{number}</Fphm><Jshj>300.35</Jshj></Invoice>')
+    ofd = buffer.getvalue()
+    xml = invoice_xml(number)
+    message = EmailMessage()
+    message['Subject'] = '电子发票'
+    message.set_content('附件')
+    message.add_attachment(ofd,maintype='application',subtype='octet-stream',filename='invoice.ofd')
+    message.add_attachment(xml,maintype='application',subtype='xml',filename='invoice.xml')
+    monkeypatch.setattr(mail.imaplib,'IMAP4_SSL',synthetic_imap({b'1':message.as_bytes()},[],[b'123']))
+    account = client.post('/api/accounts',json={'name':'测试邮箱','email':'ofd-test@qq.com','auth_code':'fake'}).json()['id']
+    if scenario != 'new':
+        recognize = service.recognize
+        with monkeypatch.context() as old:
+            old.setattr(service,'recognize',lambda path: ({},'未识别 OFD 中的发票字段') if path.suffix=='.ofd' else recognize(path))
+            assert mail.sync_account(account)==1
+        before = client.get('/api/invoices').json()
+        assert len(before)==2
+        failed = next(item for item in before if item['recognition_status']=='识别失败')
+        client.patch(f"/api/invoices/{failed['id']}/note",json={'note':'保留此备注'}).raise_for_status()
+        if scenario == 'conflict':
+            target = next(item for item in before if item['id']!=failed['id'])
+            with db.connect() as conn:
+                conn.execute("""UPDATE invoices SET invoice_number=?,amount_cents=?,duplicate_of=?,
+                    duplicate_state='pending',failure_reason=? WHERE id=?""",
+                             (number,target['amount_cents'],target['id'],f'未识别：抬头；{service.DUPLICATE_REASON}',failed['id']))
+        response = client.post(f"/api/emails/{failed['email_id']}/reprocess")
+        if scenario == 'conflict':
+            assert response.status_code==200 and response.json()['status']=='识别失败'
+            records = client.get('/api/invoices').json()
+            assert len(records)==2 and all(not item['other_originals'] for item in records)
+            return
+        assert response.status_code==200 and response.json()['status']=='已识别'
+    else:
+        assert mail.sync_account(account)==1
+    records = client.get('/api/invoices').json()
+    assert len(records)==1
+    item = records[0]
+    assert item['invoice_number']==number and item['invoice_date']=='2026-10-15'
+    assert item['recognition_status']=='已识别' and item['original_name']=='invoice.xml'
+    assert item['note']==('保留此备注' if scenario == 'historical' else '')
+    assert len(item['other_originals'])==1
+    original = item['other_originals'][0]
+    assert client.get(f"/api/invoices/{item['id']}/originals/{original['id']}").content==ofd
+    assert client.get('/api/summary').json()['failed_invoices']==0
 
 
 def test_old_ai_ofd_is_merged_only_after_native_verification(isolated_storage,monkeypatch):

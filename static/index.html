@@ -8,29 +8,26 @@
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=1">
   <link rel="preload" href="/fonts/noto-serif-sc-ui.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/style.css?v=55">
-  <link rel="stylesheet" href="/tags.css?v=2">
-  <link rel="stylesheet" href="/dashboard.css?v=1">
+  <link rel="stylesheet" href="/tags.css?v=3">
+  <link rel="stylesheet" href="/dashboard.css?v=2">
 </head>
 <body data-input-mode="pointer">
   <section class="login-screen" id="login-screen" hidden>
     <div class="login-panel">
       <div class="login-brand"><img class="brand-icon" src="/brand-icon.png?v=1" width="40" height="40" alt=""><span>票序</span></div>
       <h1>登录票序</h1>
-      <p class="login-intro">收好每一张发票，理清每一笔支出。</p>
       <form id="login-form">
         <label for="login-username">账号</label><input id="login-username" name="username" autocomplete="username" required maxlength="100">
         <label for="login-password">密码</label><input id="login-password" name="password" type="password" autocomplete="current-password" required maxlength="128">
         <p class="login-error" role="alert" aria-live="polite"></p>
         <button class="button primary" type="submit">登录</button>
       </form>
-      <p class="login-note">首次登录后，可在“偏好设置”中修改账号与密码。</p>
     </div>
   </section>
   <div class="shell" hidden>
     <aside>
       <button id="nav-toggle" class="icon-button" type="button" aria-expanded="false" aria-controls="main-nav" aria-label="展开菜单"><svg aria-hidden="true" class="nav-icon menu-icon"><use href="/icons.svg?v=6#menu"></use></svg></button>
       <div class="brand"><img class="brand-icon" src="/brand-icon.png?v=1" width="40" height="40" alt=""><span>票序</span></div>
-      <div class="nav-label">票据管理</div>
       <nav id="main-nav" aria-label="主导航">
         <button data-page="home" class="active" aria-current="page"><svg aria-hidden="true" class="nav-icon"><use href="/icons.svg?v=10#house"></use></svg>首页</button>
         <button data-page="invoices"><svg aria-hidden="true" class="nav-icon"><use href="/icons.svg?v=6#files"></use></svg>发票库</button>
@@ -44,15 +41,14 @@
         <button data-page="notifications"><svg aria-hidden="true" class="nav-icon"><use href="/icons.svg?v=7#bell"></use></svg>消息推送</button>
         <button data-page="settings"><svg aria-hidden="true" class="nav-icon"><use href="/icons.svg?v=6#settings"></use></svg>偏好设置</button>
       </nav>
-      <div class="side-foot" id="side-foot">还未连接邮箱</div>
     </aside>
     <div id="nav-backdrop" hidden aria-hidden="true"></div>
-    <main><header><span id="breadcrumb">首页</span></header><div class="content" id="content"></div></main>
+    <main><div class="content" id="content"></div></main>
   </div>
   <dialog id="dialog" aria-labelledby="dialog-title"><form method="dialog" id="dialog-form"></form></dialog>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/tags.js?v=2" defer></script>
-  <script src="/dashboard.js?v=1" defer></script>
+  <script src="/tags.js?v=3" defer></script>
+  <script src="/dashboard.js?v=2" defer></script>
   <script src="/app.js?v=57" defer></script>
 </body>
 </html>

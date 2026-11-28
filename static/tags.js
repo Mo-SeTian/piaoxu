@@ -19,16 +19,16 @@ function tagFilterOptions(){
     (tagFilterSearch&&!tags.length?'<p class="hint">没有找到标签。</p>':'');
 }
 function tagFilterControl(){
-  return `<details class="tag-filter export-menu"><summary id="tag-filter-trigger" class="button" aria-label="标签筛选">${uiIcon('tag')}标签筛选${uiIcon('chevron-down')}</summary><div class="export-options tag-filter-options"><strong>筛选标签</strong><label class="tag-search">${uiIcon('search')}<input type="search" id="tag-filter-search" aria-label="搜索筛选标签" placeholder="搜索标签" value="${esc(tagFilterSearch)}"></label><div class="tag-filter-choices">${tagFilterOptions()}</div><p class="hint">匹配任一所选标签</p><button type="button" data-tag-clear>清除筛选</button></div></details>`;
+  return `<details class="tag-filter export-menu"><summary id="tag-filter-trigger" class="button" aria-label="标签筛选">${uiIcon('tag')}标签筛选${uiIcon('chevron-down')}</summary><div class="export-options tag-filter-options"><strong id="tag-filter-match">匹配任一标签</strong><label class="tag-search">${uiIcon('search')}<input type="search" id="tag-filter-search" aria-label="搜索筛选标签" placeholder="搜索标签" value="${esc(tagFilterSearch)}"></label><div class="tag-filter-choices" role="group" aria-labelledby="tag-filter-match">${tagFilterOptions()}</div><button type="button" data-tag-clear>清除筛选</button></div></details>`;
 }
 function tagFilterStrip(){
   const selected=(state.tags||[]).filter(tag=>(state.tagIds||[]).includes(tag.id));
   if(state.untagged)selected.push({id:'untagged',name:'无标签'});
   if(!selected.length)return '';
-  return `<div class="tag-filter-strip" aria-label="当前标签筛选"><span>已选标签</span>${selected.map(tag=>`<button type="button" class="tag-filter-chip" data-tag-remove-filter="${tag.id}" aria-label="取消筛选 ${esc(tag.name)}" title="${esc(tag.name)}"><span>${esc(tag.name)}</span>${uiIcon('x')}</button>`).join('')}<span aria-live="polite">${state.invoiceTotal} 张发票</span><button class="button text-button" type="button" data-tag-clear>清除筛选</button></div>`;
+  return `<div class="tag-filter-strip" aria-label="当前标签筛选">${selected.map(tag=>`<button type="button" class="tag-filter-chip" data-tag-remove-filter="${tag.id}" aria-label="取消筛选 ${esc(tag.name)}" title="${esc(tag.name)}"><span>${esc(tag.name)}</span>${uiIcon('x')}</button>`).join('')}<button class="button text-button" type="button" data-tag-clear>清除筛选</button></div>`;
 }
 function tagPage(){
-  return header('标签管理','管理发票标签和自动打标规则。')+`<section class="box tag-management"><form id="tag-create-form" class="tag-create"><label class="field">新建标签<input name="name" aria-label="新标签名称" placeholder="输入新标签名称" maxlength="100" required></label><button class="button primary" type="submit">新建标签</button><p class="inline-error" role="alert"></p></form><div class="tag-manage-head"><span>标签名称</span><span>关联发票</span><span>操作</span></div>${state.tags.length?state.tags.map(tag=>`<div class="tag-manage-row" data-tag-row="${tag.id}">${tagRenameId===tag.id?`<form id="tag-rename-form" class="tag-rename" data-tag-id="${tag.id}"><input name="name" aria-label="标签完整名称" value="${esc(tagRenameDraft)}" maxlength="100" required><span>${tag.invoice_count} 张</span><div class="actions"><button class="button text-button" type="submit">保存</button><button class="button text-button" type="button" data-tag-cancel-rename="${tag.id}">取消</button></div><p class="inline-error" role="alert"></p></form>`:`<span class="tag-chip tag-management-name" title="${esc(tag.name)}">${esc(tag.name)}</span><span>${tag.invoice_count} 张</span><div class="actions"><button class="button text-button" type="button" data-tag-rename="${tag.id}" aria-label="重命名 ${esc(tag.name)}">重命名</button><button class="button text-button danger" type="button" data-tag-delete="${tag.id}" aria-label="删除标签 ${esc(tag.name)}">删除</button></div>`}</div>`).join(''):empty('还没有标签，可以先新建标签，再在发票预览中添加。')}<p class="hint tag-management-help">删除标签会移除发票上的对应标签和自动打标规则，发票本身保留。</p></section>`+tagRulesSection();
+  return header('标签管理')+`<section class="box tag-management"><form id="tag-create-form" class="tag-create"><label class="field">标签名称<input name="name" maxlength="100" required></label><button class="button primary" type="submit">新建标签</button><p class="inline-error" role="alert"></p></form><div class="tag-manage-head"><span>标签名称</span><span>关联发票</span><span></span></div>${state.tags.length?state.tags.map(tag=>`<div class="tag-manage-row" data-tag-row="${tag.id}">${tagRenameId===tag.id?`<form id="tag-rename-form" class="tag-rename" data-tag-id="${tag.id}"><input name="name" aria-label="标签完整名称" value="${esc(tagRenameDraft)}" maxlength="100" required><span>${tag.invoice_count} 张</span><div class="actions"><button class="button text-button" type="submit">保存</button><button class="button text-button" type="button" data-tag-cancel-rename="${tag.id}">取消</button></div><p class="inline-error" role="alert"></p></form>`:`<span class="tag-chip tag-management-name" title="${esc(tag.name)}">${esc(tag.name)}</span><span>${tag.invoice_count} 张</span><div class="actions"><button class="button text-button" type="button" data-tag-rename="${tag.id}" aria-label="重命名 ${esc(tag.name)}">重命名</button><button class="button text-button danger" type="button" data-tag-delete="${tag.id}" aria-label="删除标签 ${esc(tag.name)}">删除</button></div>`}</div>`).join(''):empty('还没有标签，可以先新建标签，再在发票预览中添加。')}</section>`+tagRulesSection();
 }
 function tagRulesSection(){
   const rules=(state.tagRules||[]).map(rule=>{
@@ -39,11 +39,10 @@ function tagRulesSection(){
   const options=state.tags.map(tag=>`<option value="${tag.id}">${esc(tag.name)}</option>`).join('');
   return `<section class="box tag-management tag-rules" aria-labelledby="tag-rules-title">
     <h2 id="tag-rules-title">自动标签</h2>
-    <p class="hint">发票识别成功后，完整抬头匹配的规则会自动添加标签。同一抬头可添加多个标签。</p>
     ${options?`<form id="tag-rule-form">
-      <div class="fields"><label class="field">发票抬头<input name="buyer" maxlength="200" required placeholder="输入完整抬头"></label>
+      <div class="fields"><label class="field">完整发票抬头<input name="buyer" maxlength="200" required></label>
       <label class="field">自动添加标签<select name="tag_id" required><option value="">请选择标签</option>${options}</select></label></div>
-      <div class="tag-rule-actions"><label><input type="checkbox" name="apply_existing">同时给已有发票打标签</label>
+      <div class="tag-rule-actions"><label><input type="checkbox" name="apply_existing">应用到已有发票</label>
       <button class="button primary" type="submit">添加规则</button></div>
       <p class="inline-error" role="alert"></p>
     </form>`:'<p class="hint">先新建一个标签，再添加规则。</p>'}
@@ -141,7 +140,7 @@ document.addEventListener('click',async event=>{
     }
     if(button.dataset.tagDelete){
       const tag=state.tags.find(tag=>tag.id===Number(button.dataset.tagDelete));
-      openDialog('删除标签',`<p class="sub">确认删除“${esc(tag.name)}”？</p><p class="hint">此标签关联了 ${tag.invoice_count} 张发票。删除后会移除所有关联，发票本身保留。</p>`,'删除标签');
+      openDialog('删除标签',`<p class="sub">确认删除“${esc(tag.name)}”？</p><p class="hint">将从 ${tag.invoice_count} 张发票上移除此标签，并删除关联的自动规则。</p>`,'删除标签');
       form.dataset.submit='delete-tag';form.dataset.tagId=tag.id;
     }
   }catch(error){toast(error.message)}

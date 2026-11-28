@@ -130,3 +130,27 @@ def test_unrenderable_ofd_stays_available_for_manual_review(tmp_path):
     fields, reason = recognize_ofd(path)
     assert not any(value not in (None,'') for value in fields.values())
     assert 'OFD 图形无法完整识别' in reason
+
+
+def test_unrenderable_ofd_keeps_structured_number_and_total(tmp_path):
+    from app.recognition import recognize_ofd
+    path = graphic_ofd(tmp_path/'structured.ofd', drawing='<ImageObject ResourceID="missing"/>')
+    with zipfile.ZipFile(path,'a') as archive:
+        archive.writestr('Doc_0/Invoice.xml','<Invoice><InvoiceNumber>99000000000000000001</InvoiceNumber><Jshj>28.30</Jshj></Invoice>')
+    fields, reason = recognize_ofd(path)
+    assert fields['invoice_number'] == '99000000000000000001'
+    assert fields['amount_cents'] == 2830
+    assert reason == '未识别：抬头、销售方、开票日期'
+
+
+def test_ofd_layout_does_not_override_conflicting_structured_total(tmp_path):
+    from app.recognition import recognize_ofd
+    drawing = ''.join(f'<TextObject><TextCode>{value}</TextCode></TextObject>' for value in (
+        '电子发票', '发票号码：', '99000000000000000001', '开票日期：2026年11月18日',
+        '购买方名称：测试购买方', '销售方名称：测试销售方', '价税合计（小写）￥28.30'))
+    path = graphic_ofd(tmp_path/'conflicting.ofd', drawing=drawing)
+    with zipfile.ZipFile(path,'a') as archive:
+        archive.writestr('Doc_0/Invoice.xml','<Invoice><InvoiceNumber>99000000000000000001</InvoiceNumber><Jshj>38.30</Jshj></Invoice>')
+    fields, reason = recognize_ofd(path)
+    assert fields['amount_cents'] == 3830
+    assert '不一致' in reason

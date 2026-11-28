@@ -290,7 +290,7 @@ test('new mail filters keep server results and their pagination total',()=>{
     esc:value=>String(value??''),uiIcon:name=>`<svg data-icon="${name}"></svg>`,date:value=>value,
     header:()=>'',empty:message=>message,listPager:(total,page)=>`pager:${total}:${page}`,
     mailReprocessBusy:new Set(),mailReprocessFeedback:new Map()});
-  withTagHelpers(context);vm.runInContext(section('function emailStatusFlags(', '\nfunction failedPage('),context);
+  withTagHelpers(context);vm.runInContext(section('function emailLabels(', '\nfunction failedPage('),context);
   const html=context.emailsPage();
   assert.match(html,/data-email="23"/);assert.match(html,/pager:51:1/);
   assert.match(html,/<option value="deleted" selected>发票已删除<\/option>/);

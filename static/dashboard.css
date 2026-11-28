@@ -7,14 +7,12 @@
 .dashboard-metrics>div{min-width:0}
 .dashboard-metrics dt{font-size:12px;color:var(--muted)}
 .dashboard-metrics dd{font-size:clamp(20px,2.1vw,30px);font-weight:550;line-height:1.4;margin-top:6px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
-.dashboard-metrics dd p{font-weight:400;margin-top:6px}
 .dashboard-middle,.dashboard-bottom{display:grid;gap:16px;grid-template-columns:minmax(0,3fr) minmax(0,2fr)}
 .dashboard-bottom{grid-template-columns:minmax(0,2fr) minmax(0,1fr)}
 .dashboard-side,.dashboard-shortcuts{display:grid;gap:16px}
-.dashboard-side{grid-template-rows:1.2fr 1fr}
+.dashboard-side{grid-template-rows:1fr 1fr}
 .dashboard-shortcuts{grid-template-columns:repeat(2,minmax(0,1fr))}
 .dashboard-heading{display:flex;justify-content:space-between;align-items:center;gap:6px 14px;flex-wrap:wrap}
-.dashboard-progress>p{margin-top:20px;text-align:right}
 .dashboard-progress progress{appearance:none;display:block;width:100%;height:13px;margin:12px 0 9px;border:0;border-radius:99px;overflow:hidden;background:var(--mist);accent-color:#98a5b5}
 .dashboard-progress progress::-webkit-progress-bar{background:var(--mist)}
 .dashboard-progress progress::-webkit-progress-value{border-radius:99px;background:#98a5b5}
@@ -52,21 +50,16 @@
 .dashboard-monthly dt{font-size:13px;color:var(--muted)}
 .dashboard-monthly dd,.dashboard-monthly dd .button{font-size:21px;font-weight:550;line-height:1.4;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .dashboard-monthly dd .button{gap:4px}
-@media(min-width:941px){
-  body[data-page="home"] main>header{visibility:hidden;min-height:44px;padding-block:0}
-}
 .dashboard-recent td{padding-block:5px}
 @media(max-width:900px){
   .dashboard-middle,.dashboard-bottom{grid-template-columns:minmax(0,1fr)}
 }
 @media(max-width:640px){
-  body[data-page="home"] .head .sub{padding-left:48px}
   .dashboard,.dashboard-middle,.dashboard-bottom,.dashboard-side,.dashboard-shortcuts{gap:12px}
   .dashboard .box{padding:16px}
   .dashboard-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 12px}
   .dashboard-metrics dd{font-size:20px}
   .dashboard-side{grid-template-rows:auto auto}
-  .dashboard-progress>p{margin-top:12px}
   .dashboard-chart{padding-top:27px}
   .dashboard-plot{height:140px}
   .dashboard-bar-value{display:none}

@@ -6,6 +6,9 @@ from decimal import Decimal, InvalidOperation
 import fitz
 
 
+OCR_REVIEW_REASON = '扫描件 OCR 结果请人工核对'
+
+
 def _field(text, patterns):
     for pattern in patterns:
         match = re.search(pattern, text, re.I | re.M)
@@ -220,7 +223,7 @@ def _recognize_images(images, fields=None, reason='未识别到发票内容', de
         message = ('OCR 结果不一致或字符异常：' + '、'.join(uncertain) + '；') if uncertain else ''
         missing = [labels[key] for key in ('buyer','seller','amount_cents','invoice_date') if result.get(key) in (None,'')]
         reason = re.sub(r'未识别：[^；]*', '未识别：'+'、'.join(missing) if missing else '', best[1]).strip('；')
-        return result, message + (reason + '；' if reason else '') + ('部分页面未完成 OCR；' if incomplete else '') + '扫描件 OCR 结果请人工核对'
+        return result, message + (reason + '；' if reason else '') + ('部分页面未完成 OCR；' if incomplete else '') + OCR_REVIEW_REASON
     if incomplete: return best[0], (best[1]+'；' if best[1] else '')+'部分页面未完成 OCR，请人工核对'
     return best
 
@@ -372,7 +375,8 @@ def _ofd_objects(roots):
         if root.tag.split('}')[-1] != 'Document': continue
         for page in root.iter():
             if page.tag.split('}')[-1] != 'Page': continue
-            location = normpath(join(dirname(name), page.get('BaseLoc', '')))
+            base_loc = page.get('BaseLoc', '')
+            location = normpath(base_loc.lstrip('/') if base_loc.startswith('/') else join(dirname(name), base_loc))
             content = roots.get(location)
             if content is None: continue
             for node in content.iter():
@@ -415,19 +419,29 @@ def recognize_ofd(path):
                 _resolve_ofd_tags(root, name, objects)
                 fields, reason = parse_xml_invoice(root)
                 if _field_score(fields) > _field_score(best[0]): best = (fields,reason)
-                for node in root.iter():
-                    if isinstance(node.tag,str) and node.tag.split('}')[-1] == 'TextCode' and node.text:
-                        text.append(node.text)
+                page_text = '\n'.join(node.text for node in root.iter()
+                                      if isinstance(node.tag, str) and node.tag.split('}')[-1] == 'TextCode' and node.text)
+                if page_text:
+                    # Match adjacent text objects within the same page XML.
+                    text.append(re.sub(r'(?m)^([ \t]*(?:发票号码|发票号|开票日期|开具日期)[ \t]*[：:]?)[ \t]*\n[ \t]*(?=[0-9])',
+                                       r'\1', page_text))
             if not best[1]: return best
             if text:
-                parsed = parse_invoice('\n'.join(text))
-                if not parsed[1]: return parsed
-                if _field_score(parsed[0]) > _field_score(best[0]): return parsed
+                fields, reason = parse_invoice('\n'.join(text))
+                if not reason or _field_score(fields) > _field_score(best[0]):
+                    if any(value not in (None,'') and fields.get(key) not in (None,'',value)
+                           for key, value in best[0].items()):
+                        return best[0], 'OFD 结构化字段与版面文字不一致，请人工核对'
+                    if '开票日期存在不同值' in best[1] or '价税合计与金额、税额不一致' in best[1]:
+                        return best
+                    return fields, reason
             elif any(node.tag.split('}')[-1] in ('PathObject','ImageObject') for root in roots.values() for node in root.iter()):
                 from .ofd import graphic_ofd_images
                 try:
                     return _recognize_images(lambda: graphic_ofd_images(path), best[0], best[1])
                 except (ValueError, KeyError, OSError, RuntimeError):
+                    if best[0].get('invoice_number') and best[0].get('amount_cents') is not None:
+                        return best
                     return best[0], 'OFD 图形无法完整识别，请人工核对或使用同票 PDF、XML 原件'
             return best
     except (ValueError,OSError):

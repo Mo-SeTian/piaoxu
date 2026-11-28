@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 from .db import connect
 from .download import candidates, download
 from .email_html import HTML_VERSION, prepare_html
-from .service import DUPLICATE_REASON, cipher, import_file, mail_invoice_status, matching_mail_original, now
+from .service import DUPLICATE_REASON, cipher, find_matching_mail_original, import_file, mail_invoice_status, now
 from .notifications import queue_notification
 from .merging import merge_records
 
@@ -110,7 +110,7 @@ def unpack_attachments(content):
     except (zipfile.BadZipFile, RuntimeError, OSError) as exc:
         raise ValueError('无法读取压缩附件') from exc
 
-def merge_existing_formats(email_id):
+def merge_existing_formats(email_id, unverified_ofds=()):
     """Consolidate untouched duplicate candidates when reprocessing this email."""
     merged = {}
     with connect() as db:
@@ -121,8 +121,7 @@ def merge_existing_formats(email_id):
             AND NOT EXISTS (SELECT 1 FROM group_invoices g WHERE g.invoice_id=i.id)
             AND NOT EXISTS (SELECT 1 FROM invoice_originals o WHERE o.invoice_id=i.id)""", (email_id,)).fetchall()
         for candidate in candidates:
-            target = db.execute("""SELECT i.* FROM invoices i JOIN invoice_emails ie ON ie.invoice_id=i.id
-                WHERE i.id=? AND ie.email_id=? AND i.recognition_status='已识别' AND i.duplicate_state=''""",(candidate['duplicate_of'],email_id)).fetchone()
+            if candidate['id'] in unverified_ofds: continue
             parts = candidate['failure_reason'].split('；')
             if DUPLICATE_REASON not in parts: continue
             reason = '；'.join(part for part in parts if part != DUPLICATE_REASON)
@@ -136,7 +135,8 @@ def merge_existing_formats(email_id):
                 fields, reason = recognize_ofd(FILES / candidate['stored_name'])
                 keys = ('invoice_number','buyer','seller','amount_cents','invoice_date')
                 if reason or any(fields.get(key) in (None,'') or fields[key] != candidate[key] for key in keys): continue
-            if not target or not matching_mail_original(target, fields, reason, ext): continue
+            target = find_matching_mail_original(db, email_id, fields, reason, ext)
+            if not target: continue
             if db.execute('SELECT 1 FROM invoices WHERE duplicate_of=?',(candidate['id'],)).fetchone(): continue
             merge_records(db, candidate, target)
             merged[candidate['id']] = target['id']
@@ -144,36 +144,57 @@ def merge_existing_formats(email_id):
 
 
 def refresh_native_mail_invoices(email_id):
-    """Reparse untouched AI-assisted mail imports before reconciling their formats."""
+    """Reparse untouched OFD and AI-assisted mail imports before reconciling their formats."""
     from .db import FILES
     from .recognition import recognize
     from .service import duplicate_invoice, fill_tax_ids, UNVERIFIED_REASON
     with connect() as db:
         rows = db.execute("""SELECT i.* FROM invoices i JOIN invoice_emails ie ON ie.invoice_id=i.id
-            WHERE ie.email_id=? AND i.recognition_status='识别失败' AND i.ai_suggestion<>'{}'
+            WHERE ie.email_id=? AND i.recognition_status='识别失败'
+            AND (i.ai_suggestion<>'{}' OR (i.stored_name LIKE '%.ofd' AND EXISTS (
+                SELECT 1 FROM invoice_emails other WHERE other.email_id=ie.email_id AND other.invoice_id<>i.id)))
             AND i.duplicate_state IN ('','pending','unverified')
             AND i.reimbursed=0 AND i.has_local_upload=0 AND i.export_name=''
             AND NOT EXISTS (SELECT 1 FROM group_invoices g WHERE g.invoice_id=i.id)
             ORDER BY i.id""", (email_id,)).fetchall()
+    keys = ('buyer','seller','amount_cents','invoice_date','invoice_number')
+    known_keys = (*keys, 'buyer_tax_id', 'seller_tax_id')
+    unverified_ofds = set()
     for row in rows:
+        ext = Path(row['stored_name']).suffix.lower()
+        if ext == '.ofd': unverified_ofds.add(row['id'])
         parts = set(row['failure_reason'].split('；'))
-        if 'AI 建议已生成，请人工核对' not in parts or parts - {'AI 建议已生成，请人工核对', DUPLICATE_REASON, UNVERIFIED_REASON}:
+        ai_assisted = row['ai_suggestion'] != '{}'
+        if ai_assisted and ('AI 建议已生成，请人工核对' not in parts
+                            or parts - {'AI 建议已生成，请人工核对', DUPLICATE_REASON, UNVERIFIED_REASON}):
             continue
+        if not ai_assisted and any(part.startswith('未填写：') for part in parts): continue
         fields, reason = recognize(FILES / row['stored_name'])
-        keys = ('buyer','seller','amount_cents','invoice_date','invoice_number')
-        if reason or any(fields.get(key) in (None,'') for key in keys): continue
+        if ai_assisted:
+            if any(fields.get(key) in (None,'') for key in keys): continue
+        else:
+            if any(row[key] not in (None,'') and fields.get(key) not in (None,'',row[key]) for key in known_keys): continue
         with connect() as db:
             db.execute('BEGIN IMMEDIATE')
             latest = db.execute('SELECT * FROM invoices WHERE id=?', (row['id'],)).fetchone()
             if not latest or dict(latest) != dict(row): continue
             if db.execute('SELECT 1 FROM group_invoices WHERE invoice_id=?', (row['id'],)).fetchone(): continue
-            duplicate = duplicate_invoice(db, fields['invoice_number'], row['id'])
+            duplicate = find_matching_mail_original(db, email_id, fields, reason, ext)
+            if not duplicate and (reason or any(fields.get(key) in (None,'') for key in keys)): continue
+            # Only a complete native read may replace previously saved AI estimates.
+            if duplicate and (not ai_assisted or reason) and any(
+                    row[key] not in (None,'',duplicate[key]) and duplicate[key] not in (None,'') for key in known_keys): continue
+            values = [row[key] if fields.get(key) in (None,'') else fields[key] for key in keys]
+            duplicate = duplicate or duplicate_invoice(db, fields['invoice_number'], row['id'])
+            failure = '；'.join(part for part in (reason, DUPLICATE_REASON if duplicate else '') if part)
             db.execute('''UPDATE invoices SET buyer=?,seller=?,amount_cents=?,invoice_date=?,invoice_number=?,
                 recognition_status=?,failure_reason=?,ai_suggestion='{}',duplicate_of=?,duplicate_state=? WHERE id=?''',
-                       (*[fields[key] for key in keys], '识别失败' if duplicate else '已识别',
-                        DUPLICATE_REASON if duplicate else '', duplicate['id'] if duplicate else None,
+                       (*values, '识别失败' if failure else '已识别',
+                        failure, duplicate['id'] if duplicate else None,
                         'pending' if duplicate else '', row['id']))
             fill_tax_ids(db, row['id'], fields)
+        unverified_ofds.discard(row['id'])
+    return unverified_ofds
 
 
 def process_message(mail, account_id, uid, namespace, folder, old=None, force=False):
@@ -258,11 +279,12 @@ def process_message(mail, account_id, uid, namespace, folder, old=None, force=Fa
             item=download(link)
             attachments.append(item);pending.append(item)
         except Exception: errors.append('链接下载失败')
-    pending.sort(key=lambda item: 0 if item[0].lower().endswith('.pdf') else 1)
+    format_order = {'.pdf':0, '.xml':1, '.ofd':2}
+    pending.sort(key=lambda item: format_order.get(PurePosixPath(item[0]).suffix.lower(), 3))
     for item in pending: import_attachment(item)
     if force:
-        refresh_native_mail_invoices(email_id)
-        merged = merge_existing_formats(email_id)
+        unverified_ofds = refresh_native_mail_invoices(email_id)
+        merged = merge_existing_formats(email_id, unverified_ofds)
         created_ids = {merged.get(ident,ident) for ident in created_ids}
         existing_ids = {merged.get(ident,ident) for ident in existing_ids} - created_ids
     with connect() as db:
