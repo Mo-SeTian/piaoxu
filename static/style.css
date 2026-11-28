@@ -189,7 +189,7 @@ body[data-page="emails"] .row .button.link{display:-webkit-box;-webkit-line-clam
 .invoice-sort{position:relative;display:block;width:fit-content;flex:none}.invoice-sort-value{display:flex;align-items:center;gap:8px;min-height:40px;padding:8px 12px;border:1px solid var(--control);border-radius:999px;background:var(--surface);color:var(--ink);font-size:12px;white-space:nowrap}.invoice-sort-value .button-icon{width:12px;height:12px}.invoice-sort-value:hover,.invoice-sort[open] .invoice-sort-value{background:var(--fog)}.invoice-sort[open] .invoice-sort-value .button-icon{transform:rotate(180deg)}
 .invoice-table{border:1px solid var(--line);border-radius:16px;background:var(--surface);overflow:hidden}
 .invoice-table table{width:100%;table-layout:fixed;border-collapse:separate;border-spacing:0;text-align:left}
-.col-check{width:44px}.col-date{width:105px}.col-amount{width:152px}.col-status{width:88px}
+.col-check{width:44px}.col-date{width:105px}.col-amount{width:132px}.col-status{width:158px}
 .invoice-table thead{background:var(--fog)}
 .invoice-table th{height:42px;padding:10px 12px;color:var(--muted);font-size:12px;font-weight:400;vertical-align:middle;border-bottom:1px solid var(--line)}
 .invoice-table td{padding:12px 12px;border-bottom:1px solid var(--line);vertical-align:middle;font-size:13px}
@@ -220,6 +220,8 @@ body[data-page="emails"] .row .button.link{display:-webkit-box;-webkit-line-clam
 .invoice-status{white-space:nowrap;font-size:12px}
 .invoice-status .status,.badge{font-size:11px}
 .status-dot{width:5px;height:5px;border-radius:50%;background:var(--muted);flex:none}
+.status.grouped{background:#edf2f8;color:#2b4560}
+.status.grouped .status-dot{background:#3b6998}
 .status.done .status-dot,.badge.gray .status-dot{background:#355b46;box-shadow:0 0 0 1.5px rgba(53,91,70,0.25)}
 .invoice-list-footer{padding:18px 0;color:var(--muted);font-size:11px}
 .selection-bar .selection-short{display:none}
@@ -358,7 +360,7 @@ dialog:has(.manual-preview),dialog:has(.upload-preview-list){width:min(780px,cal
   .shell{grid-template-columns:212px minmax(0,1fr)}.shell>aside{padding-left:14px;padding-right:14px}
   .content{padding-left:24px;padding-right:24px}
   .invoice-layout{grid-template-columns:minmax(0,1fr) 280px}.invoice-preview{padding:20px 18px}
-  .col-amount{width:146px}.col-status{width:72px}.col-date{width:100px}
+  .col-amount{width:116px}.col-status{width:154px}.col-date{width:98px}
   .invoice-summary{grid-template-columns:minmax(0,1fr) 166px;gap:18px}.invoice-metrics{gap:12px;grid-template-columns:minmax(0,1.8fr) repeat(2,minmax(0,1fr))}.invoice-metrics strong.metric-amount{font-size:27px}.review-summary{padding:16px}
   .selection-actions{gap:6px}.selection-actions .button{padding:8px 11px}
   .account-row{grid-template-columns:minmax(90px,.6fr) minmax(0,1fr)}.account-row .actions{grid-column:2;justify-content:flex-start}
@@ -377,7 +379,7 @@ dialog:has(.manual-preview),dialog:has(.upload-preview-list){width:min(780px,cal
   body.nav-open{overflow:hidden}.content{padding:22px 26px 32px}
   .invoice-layout{display:block}.invoice-preview{display:none}.invoice-summary{grid-template-columns:minmax(0,1fr) 188px}
   .invoice-metrics{grid-template-columns:minmax(0,1.8fr) repeat(2,minmax(0,1fr))}.invoice-metrics strong.metric-amount{font-size:30px}
-  .col-date{width:110px}.col-amount{width:110px}.col-status{width:90px}
+  .col-date{width:98px}.col-amount{width:106px}.col-status{width:154px}
   .settings-section{grid-template-columns:minmax(150px,.65fr) minmax(0,1.35fr);gap:26px}
 }
 @media(max-width:640px){

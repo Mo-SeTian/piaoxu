@@ -937,8 +937,9 @@ def dashboard():
             FROM invoices WHERE recognition_status='已识别' AND invoice_date>=? AND invoice_date<=?
             GROUP BY month''',(months[0]+'-01',today.isoformat()))}
         recent=[dict(row) for row in db.execute('''
-            SELECT seller,original_name,amount_cents,imported_at,reimbursed FROM invoices
-            WHERE recognition_status='已识别' ORDER BY imported_at DESC,id DESC LIMIT 5''')]
+            SELECT i.seller,i.original_name,i.amount_cents,i.imported_at,i.reimbursed,g.name group_name
+            FROM invoices i LEFT JOIN group_invoices gi ON gi.invoice_id=i.id LEFT JOIN groups g ON g.id=gi.group_id
+            WHERE i.recognition_status='已识别' ORDER BY i.imported_at DESC,i.id DESC LIMIT 5''')]
         groups=db.execute('SELECT count(*) FROM groups').fetchone()[0]
     return {'summary':summary,'monthly':[grouped.get(month,{'month':month,'count':0,'amount_cents':0}) for month in months],
             'recent':recent,'group_count':groups}

@@ -61,7 +61,7 @@ function dashboardPage(){
         <section class="box dashboard-recent" aria-labelledby="dashboard-recent-title">
           <div class="dashboard-heading"><h2 id="dashboard-recent-title">最近导入</h2>${library('button text-button','查看全部发票')}</div>
           ${data.recent.length?`<table><thead><tr><th>商户 / 文件名</th><th>导入日期</th><th>金额</th><th>状态</th></tr></thead>
-            <tbody>${data.recent.map(invoice=>`<tr><td><strong>${esc(invoice.seller||'未填写商户')}</strong><small>${esc(invoice.original_name)}</small></td><td>${date(invoice.imported_at)}</td><td>${cash(invoice.amount_cents)}</td><td><span class="status ${invoice.reimbursed?'done':''}"><span class="status-dot" aria-hidden="true"></span>${invoice.reimbursed?'已报销':'未报销'}</span></td></tr>`).join('')}</tbody></table>`:empty('还没有已识别的发票。')}
+            <tbody>${data.recent.map(invoice=>`<tr><td><strong>${esc(invoice.seller||'未填写商户')}</strong><small>${esc(invoice.original_name)}</small></td><td>${date(invoice.imported_at)}</td><td>${cash(invoice.amount_cents)}</td><td>${invoiceStatusBadge(invoice)}</td></tr>`).join('')}</tbody></table>`:empty('还没有已识别的发票。')}
         </section>
         <section class="box dashboard-monthly" aria-labelledby="dashboard-monthly-title">
           <h2 id="dashboard-monthly-title">本月概况</h2>

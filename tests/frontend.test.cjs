@@ -83,7 +83,8 @@ test('amount display preserves global server order instead of regrouping by date
   const rows=[1,2,3].map(id=>({id,stored_name:id+'.pdf',original_name:id+'.pdf',seller:'商户'+id,amount_cents:id*100,imported_at:id===2?'2026-11-10':'2026-11-09'}));
   const context=vm.createContext({Map,state:{invoices:rows,selectedRecords:new Map(),selected:new Set(),invoiceSort:'amount_asc',filter:'全部',query:'',invoiceCount:3,invoiceTotal:3},
     esc:String,cash:n=>'¥'+n/100,date:String,sourceSummary:()=>'',uiIcon:()=>'',header:()=>'',invoicePreview:()=>'',invoiceNoteSummary:()=>'',listPager:()=>''});
-  withTagHelpers(context);vm.runInContext(section('function invoicePage(', '\nfunction groupPage('),context);
+  withTagHelpers(context);vm.runInContext(section('function invoiceStatusBadge(', '\nfunction isImportDaySelected('),context);
+  vm.runInContext(section('function invoicePage(', '\nfunction groupPage('),context);
   const html=context.invoicePage();
   assert.ok(html.indexOf('data-preview="1"')<html.indexOf('data-preview="2"'));
   assert.ok(html.indexOf('data-preview="2"')<html.indexOf('data-preview="3"'));
@@ -92,16 +93,30 @@ test('amount display preserves global server order instead of regrouping by date
   assert.match(html,/data-invoice-sort="amount_asc" aria-pressed="true"/);
 });
 test('invoice list uses a separate tags column and only opens previews in a modal',()=>{
-  const rows=[1,2].map(id=>({id,stored_name:id+'.pdf',original_name:id+'.pdf',seller:'商户'+id,amount_cents:100,invoice_date:'2026-11-16',imported_at:'2026-11-16',tags:[{id:1,name:'差旅'}]}));
-  const context=vm.createContext({Map,state:{invoices:rows,selectedRecords:new Map(),selected:new Set(),preview:2,filter:'全部',query:'',invoiceCount:2,invoiceTotal:2,unpaidCount:2,unpaidAmount:200,reviewCount:0},
+  const rows=[
+    {id:1,stored_name:'1.pdf',original_name:'1.pdf',seller:'商户1',amount_cents:100,invoice_date:'2026-11-16',imported_at:'2026-11-16',reimbursed:0,group_name:'11 月差旅',tags:[{id:1,name:'差旅'}]},
+    {id:2,stored_name:'2.pdf',original_name:'2.pdf',seller:'商户2',amount_cents:100,invoice_date:'2026-11-16',imported_at:'2026-11-16',reimbursed:1,group_name:'11 月差旅',tags:[]}
+  ];
+  const context=vm.createContext({Map,state:{invoices:rows,selectedRecords:new Map(),selected:new Set(),preview:2,filter:'不在报销组',query:'',invoiceCount:2,invoiceTotal:2,unpaidCount:2,unpaidAmount:200,reviewCount:0},
     esc:String,cash:n=>'¥'+n/100,date:String,uiIcon:()=>'',header:()=>'',invoiceNoteSummary:()=>'',listPager:()=>''});
-  withTagHelpers(context);vm.runInContext(section('function isImportDaySelected(', '\nfunction groupPage('),context);
+  withTagHelpers(context);vm.runInContext(section('function invoiceStatusBadge(', '\nfunction groupPage('),context);
   const html=context.invoicePage();
   assert.doesNotMatch(html,/\bfocused\b|class="invoice-preview"|invoice-source/);
   assert.match(html,/<th>标签<\/th>/);assert.match(html,/data-invoice-tag-cell="1"/);assert.match(html,/class="tag-chip" title="差旅"/);
   assert.ok(html.indexOf('<th>标签</th>')<html.indexOf('>开票日期</th>'));
+  assert.match(html,/data-filter="不在报销组" aria-pressed="true"/);
+  assert.match(html,/status grouped" title="所属报销组：11 月差旅">.*已在报销组但未报销/);
+  assert.match(html,/status done">.*已报销/);
   context.state.selected.add(1);context.state.selectedRecords.set(1,rows[0]);
   assert.match(context.invoicePage(),/\bis-selected\b/);
+});
+test('ungrouped filter tab queries ungrouped invoices cleanly',async()=>{
+  const h=dateSelectionHarness(1);
+  h.context.state.filter='不在报销组';
+  await h.run();
+  const query=new URL(h.calls[0],'http://localhost').searchParams;
+  assert.equal(query.get('reimbursement'),'all');
+  assert.equal(query.get('ungrouped'),'true');
 });
 test('sort choices reset pagination, preserve filters and selection, and close the menu',async()=>{
   const menu={open:true},calls=[],button={dataset:{invoiceSort:'amount_asc'},closest:()=>menu,matches:()=>false};

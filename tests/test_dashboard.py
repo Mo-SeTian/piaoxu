@@ -26,6 +26,7 @@ def test_dashboard_counts_only_recognized_invoices_and_groups_by_issue_month(iso
             imported_at,amount_cents,reimbursed,recognition_status) VALUES(?,?,?, '本地上传',?,?,?,?,?,?)''',
             [(str(index), f'{index}.pdf', f'{index}.pdf', *row) for index,row in enumerate(records,1)])
         conn.execute("INSERT INTO groups(name,created_at) VALUES ('示例报销组','2026-02-10')")
+        conn.execute('INSERT INTO group_invoices(group_id,invoice_id) VALUES (1,1)')
         conn.execute("INSERT INTO tags(name) VALUES ('已标记')")
         conn.execute('INSERT INTO invoice_tags(invoice_id,tag_id) VALUES (3,1)')
     response=client.get('/api/dashboard')
@@ -39,6 +40,7 @@ def test_dashboard_counts_only_recognized_invoices_and_groups_by_issue_month(iso
     assert [month['amount_cents'] for month in dashboard['monthly']] == [100,0,0,0,0,250]
     assert dashboard['monthly'][-1]['count'] == 2
     assert [item['seller'] for item in dashboard['recent']] == ['去年九月','旧发票','红冲','本月发票','未来日期']
+    assert dashboard['recent'][1]['group_name'] == '示例报销组'
     assert dashboard['group_count'] == 1
 
 
